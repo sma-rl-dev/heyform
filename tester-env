@@ -1,0 +1,237 @@
+#!/usr/bin/env bash
+# HeyForm - Tester Environment CLI (prospect draft; lives in .work/prospects/heyform).
+# See docs/APP_CLI_PATTERN.md. Once forked, this file moves to apps/heyform/tester-env unchanged.
+# Commands: deploy, seed, seed-verify, verify, reset, stop, logs, status
+set -euo pipefail
+
+RUN_ID="default"
+PORT="${PORT:-9157}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TESTER_ENV_PROJECT="${TESTER_ENV_PROJECT:-tester-env}"
+TESTER_ENV_APP="${TESTER_ENV_APP:-heyform}"
+TESTER_ENV_SCENARIO="${TESTER_ENV_SCENARIO:-manual}"
+
+# Deterministic deployment secrets (documented; safe for local throwaway data only).
+SESSION_KEY="${SESSION_KEY:-tester-env-session-key-please-change-001}"
+FORM_ENCRYPTION_KEY="${FORM_ENCRYPTION_KEY:-tester-env-form-enc-key-please-change-002}"
+
+refresh_names() {
+    local suffix=""
+    if [[ "${RUN_ID}" != "default" ]]; then
+        suffix="-${RUN_ID}"
+    fi
+    COMPOSE_PROJECT="tester-env-heyform${suffix}"
+    export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT}"
+    # IMAGE_TAG set by scripts/rl-env to a content-addressed tag so identical
+    # (baseline, patch-set) combos share an image. Manual invocations get :dev.
+    IMAGE_NAME="${IMAGE_TAG:-tester-env-heyform:dev}"
+    export TESTER_ENV_IMAGE="${IMAGE_NAME}"
+    MONGO_VOLUME="heyform-mongo-data${suffix}"
+    KEYDB_VOLUME="heyform-keydb-data${suffix}"
+    # Export everything compose interpolates so logs/status/reset/stop work
+    # without callers having to re-supply secrets on the command line.
+    export SESSION_KEY FORM_ENCRYPTION_KEY
+    export APP_PORT="${PORT}"
+    export TESTER_ENV_IMAGE MONGO_VOLUME KEYDB_VOLUME
+}
+
+compose() {
+    docker compose -f "${SCRIPT_DIR}/docker-compose.tester-env.yml" "$@"
+}
+
+wait_ready() {
+    echo "==> Waiting for /health/ready (up to ~180s)..."
+    for _ in $(seq 1 60); do
+        if curl -fsS "http://127.0.0.1:${PORT}/health/ready" >/dev/null 2>&1; then
+            echo "==> App is ready at http://localhost:${PORT}"
+            return 0
+        fi
+        sleep 3
+    done
+    echo "==> Timed out waiting for /health/ready" >&2
+    compose logs --tail=50 heyform || true
+    return 1
+}
+
+cmd_deploy() {
+    refresh_names
+    echo "==> Deploying HeyForm (image=${IMAGE_NAME}, project=${COMPOSE_PROJECT}, port=${PORT})..."
+    echo "==> Building app image from source (deps cached in pnpm store layer)..."
+    SESSION_KEY="${SESSION_KEY}" FORM_ENCRYPTION_KEY="${FORM_ENCRYPTION_KEY}" \
+        APP_PORT="${PORT}" TESTER_ENV_IMAGE="${IMAGE_NAME}" \
+        MONGO_VOLUME="${MONGO_VOLUME}" KEYDB_VOLUME="${KEYDB_VOLUME}" \
+        compose up --build -d
+    wait_ready
+    echo "==> Deployment complete. App running at http://localhost:${PORT}"
+    echo "==> First-run: open the URL and Sign up (self-registration enabled by default)."
+    echo "    Email verification mail is queued but SMTP is unset; signup leaves"
+    echo "    the user at /verify-email — use 'seed-verify' for a known-good user."
+    echo "    NOTE: compose pins NODE_ENV=development so auth cookies are set without"
+    echo "    the Secure flag; do NOT flip to production on plain-http localhost"
+    echo "    (browsers drop Secure cookies over http and login silently fails)."
+}
+
+# Create a deterministic known-good credential pair and mark the email verified
+# directly in mongo (SMTP is unset so the 6-digit code is unreadable). Idempotent
+# per email: re-runs clear attempts, set a fresh password, and re-verify.
+cmd_seed_verify() {
+    refresh_names
+    local email="${SEED_EMAIL:-tester@example.com}"
+    local password="${SEED_PASSWORD:-SmokePass123!}"
+    local name="${SEED_NAME:-Tester}"
+    local device="seed-verify-device"
+    echo "==> Ensuring known-good user ${email} ..."
+    local signup_out
+    signup_out="$(curl -sS -X POST "http://127.0.0.1:${PORT}/graphql" \
+        -H 'Content-Type: application/json' -H "X-Device-Id: ${device}" \
+        -d "{\"operationName\":\"signUp\",\"query\":\"mutation signUp(\$input: SignUpInput!) { signUp(input: \$input) }\",\"variables\":{\"input\":{\"name\":\"${name}\",\"email\":\"${email}\",\"password\":\"${password}\"}}}" || true)"
+    echo "    signUp -> ${signup_out}"
+    local user_id
+    user_id="$(docker exec "${COMPOSE_PROJECT}-mongo-1" mongo --quiet \
+        --eval "var u=db.getSiblingDB(\"heyform\").usermodels.findOne({email:\"${email}\"},{_id:1}); print(u ? u._id : 'null')" 2>/dev/null | tail -n 1 | tr -d '\r' || true)"
+    if [[ -z "${user_id}" || "${user_id}" == "null" ]]; then
+        echo "==> Could not find user ${email} in mongo; signup output above." >&2
+        return 1
+    fi
+    docker exec "${COMPOSE_PROJECT}-mongo-1" mongo --quiet \
+        --eval "db.getSiblingDB(\"heyform\").usermodels.updateOne({email:\"${email}\"},{\$set:{isEmailVerified:true}})" >/dev/null
+    echo "==> Marked ${email} verified (mongo usermodels, id ${user_id})."
+    local login_out
+    login_out="$(curl -sS -X POST "http://127.0.0.1:${PORT}/graphql" \
+        -H 'Content-Type: application/json' -H "X-Device-Id: ${device}" \
+        -d "{\"operationName\":\"login\",\"query\":\"query login(\$input: LoginInput!) { login(input: \$input) }\",\"variables\":{\"input\":{\"email\":\"${email}\",\"password\":\"${password}\"}}}" -D - -o /dev/null | grep -i '^set-cookie' || true)"
+    echo "    login Set-Cookie headers:"
+    echo "${login_out}" | sed 's/^/      /'
+    if echo "${login_out}" | grep -qi 'Secure'; then
+        echo "==> WARNING: session cookie still has Secure flag; browser login over http will fail." >&2
+    else
+        echo "==> Login OK without Secure flag. Known-good creds: ${email} / ${password}"
+    fi
+}
+
+cmd_seed() {
+    refresh_names
+    local email="${SEED_EMAIL:-tester@example.com}"
+    local password="${SEED_PASSWORD:-SmokePass123!}"
+    local name="${SEED_NAME:-Tester}"
+    echo "==> Seeding deterministic form-builder state (tester-env.d/seed.py)..."
+    MONGO_CONTAINER="${COMPOSE_PROJECT}-mongo-1" \
+        python3 "${SCRIPT_DIR}/tester-env.d/seed.py" --port "${PORT}" \
+        --email "${email}" --password "${password}" --name "${name}"
+    echo "==> Seed complete. Known-good creds: ${email} / [SEED_PASSWORD]"
+}
+
+cmd_verify() {
+    refresh_names
+    local email="${SEED_EMAIL:-tester@example.com}"
+    local password="${SEED_PASSWORD:-SmokePass123!}"
+    echo "==> Verifying /health/ready..."
+    curl -fsS "http://127.0.0.1:${PORT}/health/ready"
+    echo ""
+    echo "==> Verifying deterministic seed (tester-env.d/verify.py)..."
+    python3 "${SCRIPT_DIR}/tester-env.d/verify.py" --port "${PORT}" \
+        --email "${email}" --password "${password}"
+    echo "==> Verification complete (ready endpoint + seed checks OK)."
+}
+
+cmd_reset() {
+    refresh_names
+    echo "==> Resetting environment (containers + mongo/keydb volumes, image kept)..."
+    compose down -v 2>/dev/null || true
+    # Named volumes use explicit external names; remove them if compose left them.
+    docker volume rm "${MONGO_VOLUME}" "${KEYDB_VOLUME}" 2>/dev/null || true
+    echo "==> Reset complete. Run 'deploy' to start fresh."
+}
+
+cmd_stop() {
+    refresh_names
+    echo "==> Stopping containers (data volumes preserved)..."
+    compose stop 2>/dev/null || true
+    echo "==> Stopped."
+}
+
+cmd_logs() {
+    refresh_names
+    compose logs -f heyform 2>/dev/null || echo "App container not running."
+}
+
+cmd_status() {
+    refresh_names
+    if docker ps --filter "name=${COMPOSE_PROJECT}-heyform-1" --format "{{.Names}}" | grep -q .; then
+        echo "Status: RUNNING"
+        echo "URL: http://localhost:${PORT}"
+        echo "Project: ${COMPOSE_PROJECT}"
+        curl -fsS "http://127.0.0.1:${PORT}/health/ready" 2>/dev/null || echo "(readiness endpoint not yet OK)"
+    else
+        echo "Status: NOT RUNNING"
+    fi
+}
+
+cmd_help() {
+    cat <<EOF
+HeyForm - Tester Environment CLI
+
+Usage: ./tester-env <command> [--run-id <id>] [--port <port>]
+
+Commands:
+  deploy    Build image from source, start app+mongo+keydb, wait for /health/ready
+  seed      Deterministic seed: workspace, 4 forms, logic/variable, submissions (SEED_EMAIL/PASSWORD/NAME)
+  seed-verify  Create/verify known-good user (SEED_EMAIL/PASSWORD/NAME) via API+mongo
+  verify    Check /health/ready + deterministic seed assertions
+  reset     compose down -v + remove data volumes (image kept)
+  stop      Stop containers (preserves data)
+  logs      Tail app container logs
+  status    Show status, URL, readiness
+  help      Show this help message
+
+Options:
+  --run-id <id>   Isolate compose project + volumes for parallel runs. Default: default
+  --port <port>   Host port for app 9157. Default: 9157 (or \$PORT)
+
+  Typical workflow:
+  ./tester-env deploy
+  ./tester-env seed-verify   # user only (SMTP unset; marks verified in mongo)
+  ./tester-env seed          # deterministic forms + submissions (includes user)
+  ./tester-env verify        # ready endpoint + seed assertions
+
+Scenario workflow:
+  ./tester-env deploy --run-id run-001 --port 9211
+  ./tester-env reset --run-id run-001
+
+Env knobs: PORT, SESSION_KEY, FORM_ENCRYPTION_KEY, IMAGE_TAG (set by scripts/rl-env).
+First-run: ./tester-env seed-verify (or sign up in UI then verify email); raw
+signup without SMTP lands on /verify-email with an unreadable code.
+Knobs for seed-verify: SEED_EMAIL (default tester@example.com), SEED_PASSWORD
+(default SmokePass123!), SEED_NAME (default Tester).
+EOF
+}
+
+main() {
+    local cmd="${1:-help}"
+    shift || true
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --run-id) RUN_ID="${2:?--run-id requires a value}"; shift 2 ;;
+            --port) PORT="${2:?--port requires a value}"; shift 2 ;;
+            --help|-h) cmd_help; exit 0 ;;
+            *) echo "Unknown option: $1"; cmd_help; exit 1 ;;
+        esac
+    done
+
+    refresh_names
+
+    case "${cmd}" in
+        deploy) cmd_deploy ;;
+        seed) cmd_seed ;;
+        seed-verify) cmd_seed_verify ;;
+        verify) cmd_verify ;;
+        reset) cmd_reset ;;
+        stop) cmd_stop ;;
+        logs) cmd_logs ;;
+        status) cmd_status ;;
+        help|--help|-h) cmd_help ;;
+        *) echo "Unknown command: ${cmd}"; cmd_help; exit 1 ;;
+    esac
+}
+
+main "$@"

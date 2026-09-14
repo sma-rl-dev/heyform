@@ -1,4 +1,4 @@
-import { CORS_ALLOWED_ORIGINS } from '@environments'
+import { APP_HOMEPAGE_URL, CORS_ALLOWED_ORIGINS } from '@environments'
 
 type CorsOriginCallback = (err: Error | null, allow?: boolean) => void
 
@@ -20,6 +20,11 @@ export function normalizeCorsAllowedOrigins(origins: string[]): string[] {
   return Array.from(new Set(origins.map(normalizeCorsOrigin).filter(Boolean) as string[]))
 }
 
+// Browser MCP verification reaches the app as http://host.docker.internal:<port>
+// while APP_HOMEPAGE_URL stays http://localhost:<port>. Same-origin policy treats
+// those as different origins, so always allow the docker-desktop host alias on
+// the app's own port alongside the configured origins.
+
 export function isCorsOriginAllowed(
   origin: string | undefined,
   allowedOrigins = CORS_ALLOWED_ORIGINS
@@ -30,11 +35,31 @@ export function isCorsOriginAllowed(
     return false
   }
 
-  return normalizeCorsAllowedOrigins(allowedOrigins).includes(requestOrigin)
+  if (normalizeCorsAllowedOrigins(allowedOrigins).includes(requestOrigin)) {
+    return true
+  }
+
+  try {
+    const appPort = new URL(APP_HOMEPAGE_URL).port
+
+    if (appPort && requestOrigin === `http://host.docker.internal:${appPort}`) {
+      return true
+    }
+  } catch (_) {}
+
+  return false
 }
 
 export function createCorsOriginChecker(allowedOrigins = CORS_ALLOWED_ORIGINS) {
   const normalizedAllowedOrigins = new Set(normalizeCorsAllowedOrigins(allowedOrigins))
+
+  try {
+    const appPort = new URL(APP_HOMEPAGE_URL).port
+
+    if (appPort) {
+      normalizedAllowedOrigins.add(`http://host.docker.internal:${appPort}`)
+    }
+  } catch (_) {}
 
   return (origin: string | undefined, callback: CorsOriginCallback): void => {
     const requestOrigin = normalizeCorsOrigin(origin)

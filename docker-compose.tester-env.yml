@@ -1,0 +1,68 @@
+networks:
+  heyform-mongo:
+  heyform-keydb:
+
+services:
+  heyform:
+    image: ${TESTER_ENV_IMAGE:-tester-env-heyform:dev}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - mongo
+      - keydb
+    ports:
+      - '${APP_PORT:-9157}:9157'
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9157/health/ready >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    environment:
+      # Plain-http localhost deployment: stay non-production so auth cookies are
+      # set WITHOUT the Secure flag. With NODE_ENV=production the server marks
+      # HEYFORM_SESSION/HEYFORM_LOGGED_IN Secure and real browsers drop them
+      # over http://localhost, so signup/login silently bounce back to /login.
+      NODE_ENV: development
+      APP_HOMEPAGE_URL: http://localhost:${APP_PORT:-9157}
+      ENABLE_GOOGLE_FONTS: 'false'
+      TRUST_PROXY: 'false'
+      SESSION_KEY: ${SESSION_KEY:?SESSION_KEY is required}
+      FORM_ENCRYPTION_KEY: ${FORM_ENCRYPTION_KEY:?FORM_ENCRYPTION_KEY is required}
+      MONGO_URI: mongodb://mongo:27017/heyform
+      REDIS_HOST: keydb
+      REDIS_PORT: 6379
+      # Host-only auth cookies: real browsers reach the app as
+      # http://host.docker.internal:<port> while APP_HOMEPAGE_URL stays
+      # http://localhost:<port>. A Domain= attribute would bind cookies to one
+      # host and the other would silently drop them (login stays at /login).
+      # Empty string = Express omits Domain -> cookie sticks to request host.
+      COOKIE_DOMAIN: ''
+    networks:
+      - heyform-mongo
+      - heyform-keydb
+
+  mongo:
+    image: percona/percona-server-mongodb:4.4
+    restart: unless-stopped
+    volumes:
+      - ${MONGO_VOLUME:-heyform-mongo-data}:/data/db
+    networks:
+      - heyform-mongo
+
+  keydb:
+    image: eqalpha/keydb:latest
+    restart: unless-stopped
+    command: keydb-server --appendonly yes --protected-mode no
+    volumes:
+      - ${KEYDB_VOLUME:-heyform-keydb-data}:/data
+    networks:
+      - heyform-keydb
+
+volumes:
+  heyform-mongo-data:
+    name: ${MONGO_VOLUME:-heyform-mongo-data}
+  heyform-keydb-data:
+    name: ${KEYDB_VOLUME:-heyform-keydb-data}

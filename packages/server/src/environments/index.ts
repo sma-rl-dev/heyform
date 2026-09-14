@@ -35,7 +35,13 @@ export const ENABLE_GOOGLE_FONTS: boolean =
 
 // Cookie
 export const COOKIE_MAX_AGE: string = process.env.COOKIE_MAX_AGE || '1y'
-export const COOKIE_DOMAIN: string = process.env.COOKIE_DOMAIN || new URL(APP_HOMEPAGE_URL).hostname
+// Tester-env browsers reach the app as http://host.docker.internal:<port> while
+// APP_HOMEPAGE_URL stays http://localhost:<port>. An explicit Domain=localhost
+// makes real browsers drop auth cookies on the other host, so an
+// explicitly-set-but-empty COOKIE_DOMAIN means "host-only cookie" (Express omits
+// the Domain attribute). Only fall back to the homepage hostname when unset.
+export const COOKIE_DOMAIN: string =
+  process.env.COOKIE_DOMAIN ?? new URL(APP_HOMEPAGE_URL).hostname
 export const SESSION_KEY: string = process.env.SESSION_KEY
 export const SESSION_MAX_AGE: string = process.env.SESSION_MAX_AGE || '15d'
 
