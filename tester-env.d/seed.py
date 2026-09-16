@@ -250,6 +250,12 @@ def main():
     form_ids = {}
     form_ids["csat"] = create("Customer Satisfaction Survey")
     publish(form_ids["csat"], CSAT_DRAFTS)
+    # German locale so the public share page renders German chrome.
+    # updateForm maps locale -> settings.locale; publishForm only $sets
+    # fields/active, so the locale survives publish and reseed rebuilds it.
+    api.check("updateForm",
+              "mutation updateForm($input: UpdateFormInput!) { updateForm(input: $input) }",
+              {"input": {"formId": form_ids["csat"], "locale": "de"}})
     form_ids["contact"] = create("Contact Us")
     publish(form_ids["contact"], CONTACT_DRAFTS)
     form_ids["rsvp"] = create("Product Launch RSVP")

@@ -112,11 +112,13 @@ def main():
     detail = q(None,
                "query formDetail($input: FormDetailInput!) { formDetail(input: $input) { id name submissionCount logics variables settings { active } } }",
                {"input": {"formId": csat}})["formDetail"] if csat else {}
-    pub = q(None, "query publicForm($input: FormDetailInput!) { publicForm(input: $input) { id fields { id kind } settings { active } } }",
+    pub = q(None, "query publicForm($input: FormDetailInput!) { publicForm(input: $input) { id fields { id kind } settings { active locale } } }",
             {"input": {"formId": csat}})["publicForm"] if csat else {}
     check("csat-fields", len(pub.get("fields", [])) == 6,
           f"{len(pub.get('fields', []))} fields")
     check("csat-active", detail.get("settings", {}).get("active") is True, "active=true")
+    check("csat-locale", pub.get("settings", {}).get("locale") == "de",
+          f"locale={pub.get('settings', {}).get('locale')}")
     check("csat-logic", (detail.get("logics") or [{}])[0].get("fieldId") == "csat_recommend",
           json.dumps(detail.get("logics", []))[:120])
     check("csat-variable", detail.get("variables") == [
