@@ -34,6 +34,9 @@ refresh_names() {
     export SESSION_KEY FORM_ENCRYPTION_KEY
     export APP_PORT="${PORT}"
     export TESTER_ENV_IMAGE MONGO_VOLUME KEYDB_VOLUME MONGO_CONTAINER
+    # Absolute app URL (share links, uploads, invitations) must be the origin
+    # the runner browser can reach. Explicit operator APP_HOMEPAGE_URL wins.
+    export APP_HOMEPAGE_URL="${APP_HOMEPAGE_URL:-${TESTER_ENV_BROWSER_ORIGIN:-http://localhost:${PORT}}}"
 }
 
 compose() {

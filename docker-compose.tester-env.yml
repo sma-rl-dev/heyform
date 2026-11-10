@@ -26,7 +26,7 @@ services:
       # HEYFORM_SESSION/HEYFORM_LOGGED_IN Secure and real browsers drop them
       # over http://localhost, so signup/login silently bounce back to /login.
       NODE_ENV: development
-      APP_HOMEPAGE_URL: http://localhost:${APP_PORT:-9157}
+      APP_HOMEPAGE_URL: ${APP_HOMEPAGE_URL:-http://localhost:${APP_PORT:-9157}}
       ENABLE_GOOGLE_FONTS: 'false'
       TRUST_PROXY: 'false'
       SESSION_KEY: ${SESSION_KEY:?SESSION_KEY is required}
