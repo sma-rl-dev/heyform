@@ -48,7 +48,10 @@ services:
     image: percona/percona-server-mongodb:4.4
     restart: unless-stopped
     volumes:
-      - ${MONGO_VOLUME:-heyform-mongo-data}:/data/db
+      # Compose key, not the RUN_ID-scoped external name: the top-level volume
+      # below carries `name: ${MONGO_VOLUME:-...}`, so the mount stays a
+      # declared volume for every run id.
+      - heyform-mongo-data:/data/db
     networks:
       - heyform-mongo
 
@@ -57,7 +60,7 @@ services:
     restart: unless-stopped
     command: keydb-server --appendonly yes --protected-mode no
     volumes:
-      - ${KEYDB_VOLUME:-heyform-keydb-data}:/data
+      - heyform-keydb-data:/data
     networks:
       - heyform-keydb
 

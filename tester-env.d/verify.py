@@ -6,6 +6,7 @@ Exits 0 when all checks pass, 1 with a failure list otherwise.
 """
 import argparse
 import json
+import os
 import subprocess
 import sys
 import urllib.request
@@ -163,7 +164,7 @@ def main():
 
     # 9. mongo determinism spot-check (stable names/ids, no orphans)
     mongo = subprocess.run(
-        ["docker", "exec", "tester-env-heyform-mongo-1", "mongo", "--quiet", "--eval",
+        ["docker", "exec", os.environ.get("MONGO_CONTAINER", "tester-env-heyform-mongo-1"), "mongo", "--quiet", "--eval",
          'var dbx=db.getSiblingDB("heyform"); print(JSON.stringify({'
          'forms:dbx.formmodels.count(),subs:dbx.submissionmodels.count(),'
          'dupes:dbx.formmodels.aggregate([{$group:{_id:"$name",n:{$sum:1}}},{$match:{n:{$gt:1}}}]).toArray().length}));'],

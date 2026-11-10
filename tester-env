@@ -28,11 +28,12 @@ refresh_names() {
     export TESTER_ENV_IMAGE="${IMAGE_NAME}"
     MONGO_VOLUME="heyform-mongo-data${suffix}"
     KEYDB_VOLUME="heyform-keydb-data${suffix}"
+    MONGO_CONTAINER="${COMPOSE_PROJECT}-mongo-1"
     # Export everything compose interpolates so logs/status/reset/stop work
     # without callers having to re-supply secrets on the command line.
     export SESSION_KEY FORM_ENCRYPTION_KEY
     export APP_PORT="${PORT}"
-    export TESTER_ENV_IMAGE MONGO_VOLUME KEYDB_VOLUME
+    export TESTER_ENV_IMAGE MONGO_VOLUME KEYDB_VOLUME MONGO_CONTAINER
 }
 
 compose() {
@@ -115,8 +116,7 @@ cmd_seed() {
     local password="${SEED_PASSWORD:-SmokePass123!}"
     local name="${SEED_NAME:-Tester}"
     echo "==> Seeding deterministic form-builder state (tester-env.d/seed.py)..."
-    MONGO_CONTAINER="${COMPOSE_PROJECT}-mongo-1" \
-        python3 "${SCRIPT_DIR}/tester-env.d/seed.py" --port "${PORT}" \
+    python3 "${SCRIPT_DIR}/tester-env.d/seed.py" --port "${PORT}" \
         --email "${email}" --password "${password}" --name "${name}"
     echo "==> Seed complete. Known-good creds: ${email} / [SEED_PASSWORD]"
 }

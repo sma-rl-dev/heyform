@@ -19,6 +19,7 @@ Prints JSON summary to stdout; exits non-zero on failure.
 """
 import argparse
 import json
+import os
 import sys
 import urllib.request
 
@@ -111,10 +112,13 @@ CONTACT_SUBMISSIONS = [
 
 
 class Api:
-    def __init__(self, base, device="tester-env-seed", mongo="tester-env-heyform-mongo-1"):
+    def __init__(self, base, device="tester-env-seed", mongo=None):
         self.base = base
         self.device = device
-        self.mongo = mongo
+        # The CLI exports the RUN_ID-scoped MONGO_CONTAINER
+        # (<compose project>-mongo-1); the default-project container only
+        # exists for a manual `--run-id default` deploy.
+        self.mongo = mongo if mongo is not None else os.environ.get("MONGO_CONTAINER", "tester-env-heyform-mongo-1")
         self.cookies = {}
 
     def _headers(self, anon=None):
