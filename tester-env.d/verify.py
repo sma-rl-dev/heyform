@@ -13,6 +13,8 @@ import urllib.request
 
 EXPECTED_FORMS = {"Customer Satisfaction Survey": "published",
                   "Contact Us": "published",
+                  "Workshop Interests": "published",
+                  "Product Feedback Scale": "published",
                   "Product Launch RSVP": "draft",
                   "Old Newsletter Signup": "trashed"}
 
@@ -97,7 +99,7 @@ def main():
     trashed = {f["name"]: f for f in q(
         None, "query forms($input: FormsInput!) { forms(input: $input) { id name status } }",
         {"input": {"projectId": project_id, "status": 2}})["forms"]}
-    check("form-count", len(normal) == 3 and len(trashed) == 1,
+    check("form-count", len(normal) == 5 and len(trashed) == 1,
           f"normal={sorted(normal)} trashed={sorted(trashed)}")
     recent = {f["name"]: f for f in q(
         None, "query teamRecentForms($input: RecentFormsInput!) { teamRecentForms(input: $input) { id name isDraft submissionCount } }",
@@ -140,6 +142,65 @@ def main():
     check("contact-submissions", ct_subs.get("total") == 1,
           f"total={ct_subs.get('total')}")
 
+    # 6b. Workshop Interests: published, exact question order, optional
+    # multi-choice (allowMultiple, min 1, not required), no logic, no submissions.
+    ws_id = fid.get("Workshop Interests", {}).get("id", "")
+    ws_pub = q(None, "query publicForm($input: FormDetailInput!) { publicForm(input: $input) { id fields { id kind validations properties } settings { active } } }",
+               {"input": {"formId": ws_id}})["publicForm"] if ws_id else {}
+    ws_fields = ws_pub.get("fields", [])
+    ws_by_id = {f["id"]: f for f in ws_fields}
+    check("workshop-fields",
+          [f["id"] for f in ws_fields] == ["ws_name", "ws_topics", "ws_email", "ws_done"]
+          and [f["kind"] for f in ws_fields] == ["short_text", "multiple_choice", "email", "thank_you"],
+          json.dumps([{"id": f["id"], "kind": f["kind"]} for f in ws_fields]))
+    check("workshop-active", ws_pub.get("settings", {}).get("active") is True, "active=true")
+    ws_topics = ws_by_id.get("ws_topics", {})
+    check("workshop-optional-choice",
+          (ws_topics.get("validations") or {}).get("required") is False
+          and (ws_topics.get("validations") or {}).get("min") == 1
+          and (ws_topics.get("properties") or {}).get("allowMultiple") is True
+          and [c["id"] for c in (ws_topics.get("properties") or {}).get("choices", [])]
+          == ["ws_design", "ws_engineering", "ws_product"],
+          json.dumps({"validations": ws_topics.get("validations"),
+                      "properties": ws_topics.get("properties")})[:200])
+    check("workshop-required-ends",
+          (ws_by_id.get("ws_name", {}).get("validations") or {}).get("required") is True
+          and (ws_by_id.get("ws_email", {}).get("validations") or {}).get("required") is True,
+          "name+email required")
+    ws_detail = q(None,
+                  "query formDetail($input: FormDetailInput!) { formDetail(input: $input) { id logics } }",
+                  {"input": {"formId": ws_id}})["formDetail"] if ws_id else {}
+    check("workshop-no-logic", not ws_detail.get("logics"), json.dumps(ws_detail.get("logics", []))[:80])
+    ws_subs = q(None,
+                "query submissions($input: SubmissionsInput!) { submissions(input: $input) { total } }",
+                {"input": {"formId": ws_id}})["submissions"] if ws_id else {}
+    check("workshop-no-submissions", ws_subs.get("total") == 0,
+          f"total={ws_subs.get('total')}")
+
+    # 6c. Product Feedback Scale: published, single 7-point opinion_scale,
+    # exactly one submission answering 6.
+    fb_id = fid.get("Product Feedback Scale", {}).get("id", "")
+    fb_pub = q(None, "query publicForm($input: FormDetailInput!) { publicForm(input: $input) { id fields { id kind validations properties } settings { active } } }",
+               {"input": {"formId": fb_id}})["publicForm"] if fb_id else {}
+    fb_fields = fb_pub.get("fields", [])
+    fb_by_id = {f["id"]: f for f in fb_fields}
+    check("feedback-fields",
+          [f["id"] for f in fb_fields] == ["fb_score", "fb_done"]
+          and [f["kind"] for f in fb_fields] == ["opinion_scale", "thank_you"],
+          json.dumps([{"id": f["id"], "kind": f["kind"]} for f in fb_fields]))
+    check("feedback-scale",
+          (fb_by_id.get("fb_score", {}).get("properties") or {}).get("total") == 7
+          and (fb_by_id.get("fb_score", {}).get("properties") or {}).get("start") == 1,
+          json.dumps(fb_by_id.get("fb_score", {}).get("properties")))
+    fb_subs = q(None,
+                "query submissions($input: SubmissionsInput!) { submissions(input: $input) { total submissions { id answers } } }",
+                {"input": {"formId": fb_id}})["submissions"] if fb_id else {}
+    fb_answers = (fb_subs.get("submissions", [{}])[0].get("answers", [])
+                  if fb_subs.get("total") == 1 else [])
+    fb_score = [a["value"] for a in fb_answers if a.get("id") == "fb_score"]
+    check("feedback-submission", fb_subs.get("total") == 1 and fb_score == [6],
+          f"total={fb_subs.get('total')} score={fb_score}")
+
     # 7. report + analytics derived from the submissions
     report = q(None,
                "query formReport($input: FormDetailInput!) { formReport(input: $input) { responses { id count average } } }",
@@ -159,7 +220,7 @@ def main():
     # 8. dashboard overview reflects the seed
     over = q(None, "query teamOverview($input: TeamDetailInput!) { teamOverview(input: $input) { memberCount formCount submissionQuota } }",
              {"input": {"teamId": team_id}})["teamOverview"]
-    check("overview", over.get("formCount") == 4 and over.get("submissionQuota") == 3,
+    check("overview", over.get("formCount") == 6 and over.get("submissionQuota") == 4,
           json.dumps(over))
 
     # 9. mongo determinism spot-check (stable names/ids, no orphans)
@@ -173,7 +234,7 @@ def main():
         counts = json.loads(mongo.stdout.strip().splitlines()[-1])
     except Exception:  # noqa: BLE001
         counts = {}
-    check("mongo-counts", counts.get("forms") == 4 and counts.get("subs") == 3
+    check("mongo-counts", counts.get("forms") == 6 and counts.get("subs") == 4
           and counts.get("dupes", 1) == 0, json.dumps(counts))
 
     print("ALL CHECKS PASSED" if not failures else "FAILURES: " + ", ".join(failures))

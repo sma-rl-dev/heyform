@@ -7,6 +7,8 @@ API (no browser clicks, no random data):
   workspace "Acme Feedback" (project "Website")
     + "Customer Satisfaction Survey"  (published, active, logic + 2 submissions)
     + "Contact Us"                    (published, active, 1 submission)
+    + "Workshop Interests"            (published, active, optional multi-choice, 0 submissions)
+    + "Product Feedback Scale"        (published, active, 7-point scale, 1 submission)
     + "Product Launch RSVP"           (draft, never published)
     + "Old Newsletter Signup"         (trashed)
 
@@ -26,6 +28,8 @@ import urllib.request
 SEED_FORMS = [
     {"key": "csat", "name": "Customer Satisfaction Survey", "status": "published"},
     {"key": "contact", "name": "Contact Us", "status": "published"},
+    {"key": "workshop", "name": "Workshop Interests", "status": "published"},
+    {"key": "feedback", "name": "Product Feedback Scale", "status": "published"},
     {"key": "rsvp", "name": "Product Launch RSVP", "status": "draft"},
     {"key": "news", "name": "Old Newsletter Signup", "status": "trashed"},
 ]
@@ -85,6 +89,30 @@ NEWS_DRAFTS = [
      "kind": "thank_you"},
 ]
 
+WORKSHOP_DRAFTS = [
+    {"id": "ws_name", "title": ["Full name"], "kind": "short_text",
+     "validations": {"required": True}},
+    {"id": "ws_topics", "title": ["Which topics interest you?"], "kind": "multiple_choice",
+     "validations": {"required": False, "min": 1},
+     "properties": {"allowMultiple": True,
+                    "choices": [{"id": "ws_design", "label": "Design"},
+                                {"id": "ws_engineering", "label": "Engineering"},
+                                {"id": "ws_product", "label": "Product"}]}},
+    {"id": "ws_email", "title": ["Email address"], "kind": "email",
+     "validations": {"required": True}},
+    {"id": "ws_done", "title": ["Thank you!"],
+     "description": ["Thanks for telling us your interests."],
+     "kind": "thank_you"},
+]
+
+FEEDBACK_DRAFTS = [
+    {"id": "fb_score", "title": ["How would you rate our product?"], "kind": "opinion_scale",
+     "validations": {"required": True}, "properties": {"total": 7, "start": 1}},
+    {"id": "fb_done", "title": ["Thank you!"],
+     "description": ["Thanks for your rating."],
+     "kind": "thank_you"},
+]
+
 CSAT_LOGIC = [
     {"fieldId": "csat_recommend",
      "payloads": [{"id": "csat_logic_yes",
@@ -108,6 +136,10 @@ CONTACT_SUBMISSIONS = [
     {"ct_name": "Alan Turing", "ct_email": "alan@example.com",
      "ct_topic": {"value": ["ct_support"], "other": ""},
      "ct_msg": "How do I reset my workspace?"},
+]
+
+FEEDBACK_SUBMISSIONS = [
+    {"fb_score": 6},
 ]
 
 
@@ -262,6 +294,10 @@ def main():
               {"input": {"formId": form_ids["csat"], "locale": "de"}})
     form_ids["contact"] = create("Contact Us")
     publish(form_ids["contact"], CONTACT_DRAFTS)
+    form_ids["workshop"] = create("Workshop Interests")
+    publish(form_ids["workshop"], WORKSHOP_DRAFTS)
+    form_ids["feedback"] = create("Product Feedback Scale")
+    publish(form_ids["feedback"], FEEDBACK_DRAFTS)
     form_ids["rsvp"] = create("Product Launch RSVP")
     api.check("updateFormSchemas",
               "mutation updateFormSchemas($input: UpdateFormSchemasInput!) { updateFormSchemas(input: $input) { version } }",
@@ -282,7 +318,8 @@ def main():
     anon = Api(f"http://127.0.0.1:{args.port}", device="seed-public")
     sub_count = 0
     for fid, answer_sets in ((form_ids["csat"], CSAT_SUBMISSIONS),
-                             (form_ids["contact"], CONTACT_SUBMISSIONS)):
+                             (form_ids["contact"], CONTACT_SUBMISSIONS),
+                             (form_ids["feedback"], FEEDBACK_SUBMISSIONS)):
         for i, answers in enumerate(answer_sets):
             token = anon.check(
                 None, "query openForm($input: OpenFormInput!) { openForm(input: $input) }",
